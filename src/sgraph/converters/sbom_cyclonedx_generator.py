@@ -712,6 +712,78 @@ NO_DEFAULT_REPOSITORY_TYPES = {'deb', 'golang', 'generic'}
 
 DEFAULT_PORT_BY_SCHEME = {'http': 80, 'https': 443}
 
+# Where a package was fetched from when that was not a registry: a version control repository at a
+# revision, or a tarball someone placed at a URL. Both are ecosystem-neutral, like package_source,
+# and the analyzer states which of the two it is: telling a git URL from a tarball URL is a fact
+# about how the client fetched the bytes, which only the analyzer saw.
+#
+# Neither is a registry, so neither belongs in package_source or repository_url, where it would
+# assert a feed that does not exist. And a package with no package_source at all is published with
+# an unqualified purl, which a consumer reads as the ecosystem's public registry - the very claim a
+# copy fetched from git must not make, since a public release of the same name and version may be
+# different bytes. purl defines a qualifier for each: vcs_url and download_url.
+PACKAGE_VCS_URL_ATTRIBUTE = 'package_vcs_url'
+PACKAGE_DOWNLOAD_URL_ATTRIBUTE = 'package_download_url'
+PACKAGE_VCS_URL_PROPERTY = 'softagram:packageVcsUrl'
+PACKAGE_DOWNLOAD_URL_PROPERTY = 'softagram:packageDownloadUrl'
+VCS_URL_QUALIFIER = 'vcs_url'
+DOWNLOAD_URL_QUALIFIER = 'download_url'
+
+# purl's vcs_url is a VCS location as SPDX writes one: '<vcs_tool>+<transport>://host/path@rev',
+# with 'git://' also allowed. A local transport ('file') names a path on the analysis host, which
+# identifies nothing a consumer could reach and may publish user names, so it is not one.
+VCS_TOOLS = {'git', 'hg', 'svn', 'bzr'}
+VCS_TRANSPORTS = {'http', 'https', 'ssh', 'git'}
+DOWNLOAD_SCHEMES = {'http', 'https'}
+
+
+def _publishable_url(raw, scheme_allowed):
+    """`raw` as a URL fit to publish - scheme, host, port and path - or None when it is not one.
+
+    The rules package_source_of applies, for the same reasons: user info, the query and the
+    fragment are dropped, since that is where credentials travel; a backslash or whitespace makes
+    the value unknown, since parsers disagree on the host of such a URL; the host is normalised
+    (trailing dot, default port) and the path's trailing slash dropped.
+    """
+    raw = (raw or '').strip()
+    if not raw or '\\' in raw or any(char.isspace() for char in raw):
+        return None
+    try:
+        parts = urlsplit(raw)
+        port = parts.port
+    except ValueError:
+        return None
+    scheme = parts.scheme.lower()
+    host = (parts.hostname or '').rstrip('.')
+    if not scheme_allowed(scheme) or not host:
+        return None
+    if ':' in host:
+        host = f'[{host}]'
+    default_port = DEFAULT_PORT_BY_SCHEME.get(scheme.rsplit('+', 1)[-1])
+    netloc = host if port in (None, default_port) else f'{host}:{port}'
+    return urlunsplit((scheme, netloc, parts.path.rstrip('/'), '', ''))
+
+
+def _is_vcs_scheme(scheme):
+    tool, _, transport = scheme.partition('+')
+    if not transport:
+        return tool == 'git'
+    return tool in VCS_TOOLS and transport in VCS_TRANSPORTS
+
+
+def package_vcs_url_of(elem):
+    """The VCS location the element's package was fetched from, fit to publish, or None.
+
+    The revision belongs in the path as '@<revision>', where purl's vcs_url puts it, and is kept.
+    """
+    return _publishable_url(elem.attrs.get(PACKAGE_VCS_URL_ATTRIBUTE), _is_vcs_scheme)
+
+
+def package_download_url_of(elem):
+    """The URL the element's package was downloaded from, fit to publish, or None."""
+    return _publishable_url(elem.attrs.get(PACKAGE_DOWNLOAD_URL_ATTRIBUTE),
+                            DOWNLOAD_SCHEMES.__contains__)
+
 
 def package_source_of(elem):
     """The element's package source as a URL fit to publish, or None when there is none.
@@ -763,7 +835,18 @@ def source_qualified_purl(purl, source):
     fetched from two feeds into two components and leave each consumer pointing at a different
     one. The identity stays the package; the qualifier states where these bytes came from.
 
-    The value is percent-encoded as the purl standard requires of a qualifier value: everything
+    See qualified_purl for the encoding, and for why a purl holding '?' or '#' gets none.
+    """
+    return qualified_purl(purl, repository_url=source)
+
+
+def qualified_purl(purl, repository_url=None, vcs_url=None, download_url=None):
+    """`purl` with the qualifiers that say where its bytes came from, each one that is known.
+
+    repository_url is omitted for the purl type's default registry. The qualifiers are written in
+    the order purl requires, sorted by key.
+
+    Each value is percent-encoded as the purl standard requires of a qualifier value: everything
     but the alphanumerics, '.-_~' and ':' - the slashes included, as in every repository_url
     example the standard gives. Left raw, '&' or '=' would split the qualifier segment and
     silently truncate the URL.
@@ -771,14 +854,20 @@ def source_qualified_purl(purl, source):
     A purl that already contains '?' or '#' gets no qualifier. Versions are spliced in unencoded,
     so a git-shaped version such as 'github:user/repo#abc123' already opens a subpath, and a
     qualifier appended after it would be read as part of that subpath rather than as a
-    qualifier. It also keeps purl_without_qualifiers exact: the first '?' is always the one
-    added here. The softagram:packageSource property still states the source for such a row.
+    qualifier. It also keeps purl_without_qualifiers exact: the first '?' is always one added
+    here. The softagram: properties still state the locations for such a row.
     """
-    if source is None or '?' in purl or '#' in purl:
+    if '?' in purl or '#' in purl:
         return purl
-    if urlsplit(source).hostname in DEFAULT_REPOSITORY_HOSTS.get(purl_type_of(purl), ()):
+    default_hosts = DEFAULT_REPOSITORY_HOSTS.get(purl_type_of(purl), ())
+    if repository_url is not None and urlsplit(repository_url).hostname in default_hosts:
+        repository_url = None
+    qualifiers = sorted((key, value) for key, value in (
+        (REPOSITORY_URL_QUALIFIER, repository_url), (VCS_URL_QUALIFIER, vcs_url),
+        (DOWNLOAD_URL_QUALIFIER, download_url)) if value is not None)
+    if not qualifiers:
         return purl
-    return f'{purl}?{REPOSITORY_URL_QUALIFIER}={quote(source, safe=":")}'
+    return purl + '?' + '&'.join(f'{key}={quote(value, safe=":")}' for key, value in qualifiers)
 
 
 def purl_without_qualifiers(purl):
@@ -1048,13 +1137,21 @@ def merge_component_evidence(surviving, duplicate):
     # still disagree. Dropped from 'purl' only, which is why the qualifier was kept out of
     # 'bom-ref': identity cannot change here, because callers have already resolved edges through
     # it.
-    surviving_source = _property(surviving, PACKAGE_SOURCE_PROPERTY)
-    duplicate_source = _property(duplicate, PACKAGE_SOURCE_PROPERTY)
-    if surviving_source != duplicate_source:
-        if surviving_source is not None:
-            surviving['properties'].remove(surviving_source)
-        if 'purl' in surviving:
-            surviving['purl'] = purl_without_qualifiers(surviving['purl'])
+    #
+    # A location outside any registry -- a VCS or a download URL -- takes the same rule, and its
+    # externalReference goes with its property. Each fact is judged on its own, and the purl is
+    # then re-qualified from what survived.
+    disagreed = False
+    for name in (PACKAGE_SOURCE_PROPERTY, PACKAGE_VCS_URL_PROPERTY, PACKAGE_DOWNLOAD_URL_PROPERTY):
+        surviving_value = _property(surviving, name)
+        if surviving_value == _property(duplicate, name):
+            continue
+        disagreed = True
+        if surviving_value is not None:
+            surviving['properties'].remove(surviving_value)
+            _drop_location_reference(surviving, name, surviving_value['value'])
+    if disagreed and 'purl' in surviving:
+        surviving['purl'] = _requalified_purl(surviving)
 
     # Who publishes the package is the same kind of claim, and takes the same rule: it survives
     # only when every element folded into the row names the same publisher. The fold it enables
@@ -1067,6 +1164,25 @@ def merge_component_evidence(surviving, duplicate):
     # row's product in doubt, and either CPE alone would match advisories the other denies.
     if surviving.get('cpe') != duplicate.get('cpe'):
         surviving.pop('cpe', None)
+
+
+def _drop_location_reference(component, name, url):
+    """Remove the externalReference a location property was published as, if it is one."""
+    for property_name, reference_type in LOCATION_REFERENCE_TYPES:
+        if property_name == name:
+            reference = {'url': url, 'type': reference_type}
+            if reference in component.get('externalReferences', []):
+                component['externalReferences'].remove(reference)
+
+
+def _requalified_purl(component):
+    """The component's purl with only the qualifiers its surviving properties still state."""
+    def value(name):
+        found = _property(component, name)
+        return found['value'] if found is not None else None
+    return qualified_purl(purl_without_qualifiers(component['purl']),
+                          value(PACKAGE_SOURCE_PROPERTY), value(PACKAGE_VCS_URL_PROPERTY),
+                          value(PACKAGE_DOWNLOAD_URL_PROPERTY))
 
 
 def finalize_components(components):
@@ -1093,6 +1209,21 @@ def finalize_components(components):
                 sorted('/'.join(d.split('/')[0:4]) for d in indirect)))
         if evidence['superseded']:
             _set_property(component, SUPERSEDED_PROPERTY, ';'.join(sorted(evidence['superseded'])))
+
+
+# The externalReferences type CycloneDX defines for each location a package was fetched from.
+LOCATION_REFERENCE_TYPES = ((PACKAGE_VCS_URL_PROPERTY, 'vcs'),
+                            (PACKAGE_DOWNLOAD_URL_PROPERTY, 'distribution'))
+
+
+def _location_references(vcs_url, download_url):
+    """The externalReferences that state where a package's bytes were fetched from."""
+    references = []
+    if vcs_url is not None:
+        references.append({'url': vcs_url, 'type': 'vcs'})
+    if download_url is not None:
+        references.append({'url': download_url, 'type': 'distribution'})
+    return references
 
 
 def elem_as_bom_data(elem, other_externals_by_name, external_root, noisy=False,
@@ -1128,7 +1259,9 @@ def elem_as_bom_data(elem, other_externals_by_name, external_root, noisy=False,
 
     These components describe 3rd-party packages, not model elements, so they deliberately get
     neither the 'group'/'softagram:elementPath' pair nor a vcs reference from
-    _add_element_location / _add_vcs_reference. Their identity is the purl; their position in
+    _add_element_location / _add_vcs_reference. The one vcs reference such a component can carry
+    is the package's own: where its bytes were fetched from, when that was a VCS rather than a
+    registry (package_vcs_url_of). Their identity is the purl; their position in
     the External subtree is an artefact of how the analyzer records dependencies, not a location
     a consumer should navigate by. Locating them would also misattribute them: the ancestor walk
     for a repo_url would climb out of External to the analyzed organisation's own repository.
@@ -1175,6 +1308,13 @@ def elem_as_bom_data(elem, other_externals_by_name, external_root, noisy=False,
         source = package_source_of(elem)
         if source is not None:
             custom_properties.append({'name': PACKAGE_SOURCE_PROPERTY, 'value': source})
+        vcs_url = package_vcs_url_of(elem)
+        download_url = package_download_url_of(elem)
+        locations = _location_references(vcs_url, download_url)
+        for name, value in ((PACKAGE_VCS_URL_PROPERTY, vcs_url),
+                            (PACKAGE_DOWNLOAD_URL_PROPERTY, download_url)):
+            if value is not None:
+                custom_properties.append({'name': name, 'value': value})
 
         if indirect_deps:
             # str(): CycloneDX types properties[].value as a string, so a bare int here
@@ -1192,7 +1332,7 @@ def elem_as_bom_data(elem, other_externals_by_name, external_root, noisy=False,
             'name': repaired_name if repaired_name is not None else clean_name(elem.name),
             'version': v,
             'bom-ref': ref,
-            'purl': source_qualified_purl(ref, source),
+            'purl': qualified_purl(ref, source, vcs_url, download_url),
             'type': cyclonedx_component_type(ref),
             'licenses': licenses,
             'scope': 'required',
@@ -1206,6 +1346,8 @@ def elem_as_bom_data(elem, other_externals_by_name, external_root, noisy=False,
                 'superseded': []
             }
         }
+        if locations:
+            component['externalReferences'] = locations
         publisher = str(elem.attrs.get(INTERNAL_PACKAGE_ATTRIBUTE) or '').strip()
         if publisher:
             component[PUBLISHER_KEY] = publisher
@@ -2041,17 +2183,19 @@ def _fold_installed_internal_copies(components, dependencies):
 def _take_the_installed_copy(internal, installed):
     """Make the internal component describe the release the installed copy is.
 
-    The purl is the copy's only when the copy says where it came from. A copy with no recorded
-    source would carry an unqualified ecosystem purl, which asserts the public registry -- for a
-    package the estate publishes, the very claim INTERNAL_PACKAGE_PURL_TYPE exists to avoid. That
-    row keeps the internal purl type at the installed version instead.
+    The purl is the copy's only when the copy says where it came from: a registry, a VCS or a
+    download URL. A copy with no recorded source would carry an unqualified ecosystem purl, which
+    asserts the public registry -- for a package the estate publishes, the very claim
+    INTERNAL_PACKAGE_PURL_TYPE exists to avoid. That row keeps the internal purl type at the
+    installed version instead.
     """
     published_version = internal['version']
     name = _property(internal, PACKAGE_NAME_PROPERTY)['value']
 
     internal['name'] = installed['name']
     internal['version'] = installed['version']
-    if _property(installed, PACKAGE_SOURCE_PROPERTY) is not None:
+    if any(_property(installed, source) is not None for source in (
+            PACKAGE_SOURCE_PROPERTY, PACKAGE_VCS_URL_PROPERTY, PACKAGE_DOWNLOAD_URL_PROPERTY)):
         internal['purl'] = installed['purl']
     else:
         internal['purl'] = f"pkg:{INTERNAL_PACKAGE_PURL_TYPE}/{name}@{installed['version']}"
