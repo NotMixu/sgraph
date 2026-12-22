@@ -154,6 +154,9 @@ Associations represent directed dependencies between elements. The type is store
 | `version` | str | Version string (on External dependencies) |
 | `repotype` | str | Package ecosystem (NPM, PIP, APT, ...) |
 | `component_cpe` | str | CPE 2.3 name of the product release an External element is (see below) |
+| `package_source` | str | Registry or feed an External package was fetched from (http(s) URL) |
+| `package_vcs_url` | str | VCS location a package was fetched from instead of a registry (see below) |
+| `package_download_url` | str | URL a package was downloaded from instead of a registry (see below) |
 
 **`component_cpe`** is written by the analyzer on a version-specific External element when it has
 identified, from curated evidence, which product release the element is — typically a docker
@@ -163,6 +166,18 @@ formatted string naming one release: part, vendor, product and version are concr
 `*`, `-` or wildcards. A value that is malformed or covers more than one release is dropped with a
 warning, and when elements folded into one component disagree, the component gets no `cpe`.
 sgraph never derives a CPE itself: which product an element is belongs to the analyzer.
+
+**`package_vcs_url`** and **`package_download_url`** are written by the analyzer on a
+version-specific External element whose copy was not fetched from a registry: from a version
+control repository, or from a tarball at a URL (an npm git or URL dependency, for example). A
+registry release of the same name and version may be different bytes, so such an element has no
+`package_source`, which names registries only. `package_vcs_url` is a VCS location as SPDX writes
+one, `<vcs_tool>+<transport>://host/path@<revision>` (`git://` also allowed); `package_download_url`
+is an http(s) URL. The analyzer decides which of the two applies. The CycloneDX converter publishes
+each as the purl's `vcs_url` or `download_url` qualifier, as an `externalReferences` entry of type
+`vcs` or `distribution`, and as the `softagram:packageVcsUrl` or `softagram:packageDownloadUrl`
+property. User info, the query and the fragment are dropped, and a value that is not such a URL is
+ignored. When elements folded into one component disagree, the component gets neither.
 
 ### Association Attributes
 
