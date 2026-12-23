@@ -13,16 +13,16 @@ class SGraphAnalysis:
         :return:
         """
 
-        # Avoid creating duplicate associations with help of hash
-        existing_associations_by_hash = {}
+        # Avoid creating duplicate associations with help of their identity key
+        existing_keys = set()
         stack = [model.rootNode]
         while stack:
             elem = stack.pop(0)
             for assoc in elem.outgoing:
-                existing_associations_by_hash[assoc.getHashNum()] = assoc
+                existing_keys.add(assoc._identity_key())
             stack.extend(elem.children)
 
-        new_deps: dict[int, SElementAssociation] = {}
+        new_deps: dict[tuple, SElementAssociation] = {}
 
         def getOverwrittenMembers(memberF: SElement, elemC: SElement):
 
@@ -74,10 +74,10 @@ class SGraphAnalysis:
                                     dyn_type = 'dynamic_' + func_call.deptype
                                     dynamic_call = SElementAssociation(
                                         func_call.fromElement, f2, dyn_type, func_call.attrs)
-                                    hash_num = dynamic_call.getHashNum()
+                                    key = dynamic_call._identity_key()
 
-                                    if hash_num not in existing_associations_by_hash:
-                                        new_deps[hash_num] = dynamic_call
+                                    if key not in existing_keys:
+                                        new_deps[key] = dynamic_call
 
         stack = [model.rootNode]
         while stack:
@@ -85,7 +85,7 @@ class SGraphAnalysis:
             findAndCopyAsDynamicDeps(elem)
             stack.extend(elem.children)
 
-        for _, dep in sorted(new_deps.items()):
+        for dep in new_deps.values():
             dep.initElems()
 
     def merge_with_parent(self, child: SElement, parent: SElement):

@@ -759,19 +759,18 @@ class SElement:
         """
         Detect duplicate outgoing associations in this subtree.
 
-        Computes a hash per association to identify duplicates and recurses into children.
+        Identifies duplicates by identity key and recurses into children.
         Removal is disabled by default; see the commented block for debugging-oriented cleanup.
         """
         if self.outgoing:
-            ea_hashes: set[int] = set()
+            ea_keys: set[tuple] = set()
             dupes: list[SElementAssociation] = []
             for association in self.outgoing:
-                num = association.getHashNum()
-                c = num
-                if c in ea_hashes:
+                key = association._identity_key()
+                if key in ea_keys:
                     dupes.append(association)
                 else:
-                    ea_hashes.add(c)
+                    ea_keys.add(key)
             """
             For debugging purposes:
             for d in dupes:
