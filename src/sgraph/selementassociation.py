@@ -112,6 +112,9 @@ class SElementAssociation:
         result = 31 * result + self.calculateCompareStatus()
         return result
 
+    def _identity_key(self):
+        return self.fromElement, self.toElement, self.deptype, self.calculateCompareStatus()
+
     def calculateCompareStatus(self):
         compare = self.attrs.get('compare', None)
         if compare == 'added':
