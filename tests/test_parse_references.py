@@ -3,7 +3,7 @@ import io
 import pytest
 
 import sgraph.sgraph
-from sgraph import SElement, SGraph
+from sgraph import SElement, SElementAssociation, SGraph
 
 MODEL = """<model version="2.1">
   <e n="repo">
@@ -57,3 +57,19 @@ def test_references_are_resolved_in_both_directions():
 def test_unknown_reference_is_an_error():
     with pytest.raises(Exception, match='unknown id in input data: 9'):
         parse('<model version="2.1"><e n="a" i="1"><r r="9" t="import" /></e></model>')
+
+
+def test_loaded_elements_have_no_duplicate_index_until_one_is_needed():
+    graph = parse()
+    a, b, c = graph.rootNode.children[0].children
+
+    assert [e._incoming_index for e in (a, b, c)] == [None, None, None]
+
+    b.incoming[0].remove()
+    first, first_created = SElementAssociation.create_unique_element_association(b, a, 'call', {})
+    second, second_created = SElementAssociation.create_unique_element_association(b, a, 'call', {})
+
+    assert first is second
+    assert (first_created, second_created) == (True, False)
+    assert b.incoming == []
+    assert [e._incoming_index is None for e in (a, b, c)] == [False, True, True]
