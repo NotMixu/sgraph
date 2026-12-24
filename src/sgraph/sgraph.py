@@ -12,6 +12,7 @@ Example how to use this to parse and handle model files with this tool.
 from __future__ import annotations
 
 import codecs
+from collections import deque
 from collections.abc import Sequence
 import io
 import os
@@ -881,9 +882,9 @@ class SGraph:
                 self.currentElementOutgoingDeps.append(ea)
 
             def translateReferences(self):
-                stack = [self.rootNode]
+                stack = deque([self.rootNode])
                 while stack:
-                    elem = stack.pop(0)
+                    elem = stack.popleft()
                     for association in elem.outgoing:
                         element_id = association.toElement
                         if element_id in self.id_to_elem_map:
